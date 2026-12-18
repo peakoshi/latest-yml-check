@@ -1,0 +1,102 @@
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { APPLIES_IF, checkRelease, EXIT, show, verdictOf } from './check.js';
+import { CheckError, createGitHub } from './github.js';
+
+const USAGE = `Usage: latest-yml-check <owner/repo> [--tag <tag>] [--download] [--json]
+
+Checks that the latest*.yml update feeds of a GitHub release match its files.
+
+  --tag <tag>   release to check (default: the latest release)
+  --download    download and hash every file an updater would fetch
+  --json        print the result as JSON
+  --version     print the version
+  --help        print this text
+
+GITHUB_TOKEN or GH_TOKEN is used if set. Draft releases need a token and --tag.
+Exit codes: 0 ok or warnings only, 1 broken, 2 could not check.
+`;
+
+const LABEL = { broken: 'BROKEN', warning: 'WARNING', unchecked: 'NOT CHECKED', note: 'note' };
+const RESULT = {
+  ok: 'ok',
+  warning: 'ok, with warnings',
+  broken: 'broken, installed apps will fail to update',
+  unchecked: 'could not check everything, this is not a pass',
+};
+
+function feedSummary(feed) {
+  const used = feed.files.filter((file) => file.usedBy.length > 0);
+  const hashed = used.filter((file) => file.hash === 'match').length;
+  const rest = used.length - hashed;
+  const parts = [];
+  if (hashed) parts.push(`${hashed} with matching hash`);
+  if (rest) parts.push(`${rest} with matching name and size, hash not compared (use --download)`);
+  return `${feed.name} (${feed.affects}): ${parts.join(', ')}`;
+}
+
+function format(report) {
+  const lines = [`latest-yml-check ${report.repository}${report.tag ? ` ${show(report.tag)}` : ''}${report.draft ? ' (draft)' : ''}`, ''];
+  for (const level of ['broken', 'unchecked', 'warning', 'note']) {
+    for (const finding of report.findings.filter((item) => item.level === level)) {
+      const where = finding.feed ? `${show(finding.feed)}${finding.affects ? ` (${finding.affects})` : ''}: ` : '';
+      lines.push(`${LABEL[level]} ${where}${finding.message}`);
+      if (finding.cause) lines.push(`  Cause: ${finding.cause}`);
+      if (finding.fix) lines.push(`  Fix: ${finding.fix}`);
+    }
+  }
+  for (const feed of report.feeds) {
+    if (feed.status === 'ok' && feed.files.length > 0) lines.push(`ok ${feedSummary(feed)}`);
+    if (feed.filesFrom !== report.tag) lines.push(`note ${show(feed.name)}: its "tag" key sends updaters to release ${show(feed.filesFrom)}.`);
+  }
+  lines.push('', `Result: ${RESULT[report.verdict]} (exit ${report.exitCode}). ${APPLIES_IF}`, '');
+  return lines.join('\n');
+}
+
+export async function main(argv, env) {
+  let options;
+  try {
+    options = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        tag: { type: 'string' },
+        download: { type: 'boolean' },
+        json: { type: 'boolean' },
+        version: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+  } catch (error) {
+    process.stderr.write(`${show(error.message)}\n\n${USAGE}`);
+    return 2;
+  }
+  const { values, positionals } = options;
+  if (values.help) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  if (values.version) {
+    process.stdout.write(`${JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version}\n`);
+    return 0;
+  }
+  const [repo] = positionals;
+  if (positionals.length !== 1 || !/^[\w.-]+\/[\w.-]+$/.test(repo) || /(^|\/)\.{1,2}(\/|$)/.test(repo) || values.tag === '') {
+    process.stderr.write(`Give one repository as owner/repo.\n\n${USAGE}`);
+    return 2;
+  }
+
+  let result;
+  try {
+    const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+    const github = createGitHub({ apiUrl: env.GITHUB_API_URL || 'https://api.github.com', token, repo });
+    result = await checkRelease({ github, repo, tag: values.tag, download: values.download });
+  } catch (error) {
+    const reason = error instanceof CheckError ? error.message : `internal error (${error.name})`;
+    result = { tag: values.tag ?? null, draft: false, feeds: [], findings: [{ level: 'unchecked', message: `${show(reason)}.` }] };
+  }
+  const verdict = verdictOf(result.findings);
+  const report = { schemaVersion: 1, repository: repo, ...result, verdict, exitCode: EXIT[verdict], appliesIf: APPLIES_IF };
+  process.stdout.write(values.json ? `${JSON.stringify(report, null, 2)}\n` : format(report));
+  return report.exitCode;
+}

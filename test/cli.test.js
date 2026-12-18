@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { after, before, beforeEach, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const BIN = fileURLToPath(new URL('../bin/latest-yml-check.js', import.meta.url));
+const TOKEN = 'secret-token-value';
+const sha512 = (text, encoding = 'base64') => createHash('sha512').update(text).digest(encoding);
+
+let releases;
+let seen;
+let override;
+let api;
+let storage;
+
+const listen = async (handler) => {
+  const server = createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return server;
+};
+const origin = (server) => `http://127.0.0.1:${server.address().port}`;
+
+/** The asset with this id, over all releases. */
+const assetById = (id) => releases.flatMap((release) => release.assets).find((asset) => asset.id === Number(id));
+
+before(async () => {
+  storage = await listen((request, response) => {
+    seen.push({ host: 'storage', url: request.url, auth: request.headers.authorization });
+    const asset = assetById(request.url.slice(1));
+    if (asset.truncate) {
+      response.writeHead(200, { 'content-length': asset.content.length });
+      response.write(asset.content.slice(0, 2));
+      setTimeout(() => response.destroy(), 20);
+    } else if (asset.short) response.end(asset.content.slice(0, 2));
+    else response.end(asset.content);
+  });
+  api = await listen((request, response) => {
+    const { pathname, searchParams } = new URL(request.url, 'http://x');
+    const authorized = request.headers.authorization === `Bearer ${TOKEN}`;
+    seen.push({ host: 'api', url: request.url, auth: request.headers.authorization });
+    const send = (status, body, headers) => response.writeHead(status, headers).end(JSON.stringify(body));
+    if (override) return send(...override);
+    const path = pathname.replace('/repos/o/r/', '');
+    const view = ({ assets, ...release }) => release;
+    const page = (items) => send(200, items.slice((searchParams.get('page') - 1) * 100, searchParams.get('page') * 100));
+    let match;
+    if (path === 'releases/latest') {
+      const latest = releases.find((release) => !release.draft && !release.prerelease);
+      return latest ? send(200, view(latest)) : send(404, {});
+    }
+    if ((match = /^releases\/tags\/(.+)$/.exec(path))) {
+      const release = releases.find((item) => !item.draft && item.tag_name === decodeURIComponent(match[1]));
+      return release ? send(200, view(release)) : send(404, {});
+    }
+    if (path === 'releases') return page(releases.filter((release) => authorized || !release.draft).map(view));
+    if ((match = /^releases\/(\d+)\/assets$/.exec(path))) {
+      const { assets } = releases.find((release) => release.id === Number(match[1]));
+      return page(assets.map(({ id, name, size, state }) => ({ id, name, size, state })));
+    }
+    if ((match = /^releases\/assets\/(\d+)$/.exec(path))) return response.writeHead(302, { location: `${origin(storage)}/${match[1]}` }).end();
+    return send(404, {});
+  });
+});
+
+beforeEach(() => {
+  releases = [];
+  seen = [];
+  override = null;
+});
+
+after(() => {
+  for (const server of [api, storage]) {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+let nextId = 1;
+function release(files, { tag = 'v1.0.0', ...extra } = {}) {
+  const assets = Object.entries(files).map(([name, value]) => {
+    const asset = typeof value === 'string' ? { content: value } : value;
+    return { id: nextId++, name, state: 'uploaded', size: asset.content.length, ...asset };
+  });
+  releases.push({ id: nextId++, tag_name: tag, draft: false, prerelease: false, assets, ...extra });
+}
+
+const entry = (url, content, extra = {}) => ({ url, sha512: sha512(content), size: content.length, ...extra });
+const feed = (files, extra = {}) => JSON.stringify({ version: '1.0.0', files, ...extra });
+
+function run(args = [], env = {}) {
+  return new Promise((resolve) => {
+    const { PATH, SystemRoot } = process.env;
+    execFile(process.execPath, [BIN, 'o/r', ...args], { env: { PATH, SystemRoot, GITHUB_API_URL: origin(api), ...env } }, (error, stdout, stderr) =>
+      resolve({ code: error ? error.code : 0, stdout, stderr, all: stdout + stderr }),
+    );
+  });
+}
+const downloads = () => seen.filter((item) => item.host === 'storage').length;
+
+test('a good release is ok, and says that hashes were not compared', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'app.exe': 'exe' });
+  const result = await run();
+  assert.equal(result.code, 0, result.all);
+  assert.match(result.stdout, /hash not compared/);
+  assert.equal(result.stdout.match(/only applies if the app updates from this GitHub release/g).length, 1);
+  assert.equal(downloads(), 1);
+});
+
+test('--download hashes every file an updater fetches, and no other', async () => {
+  release({
+    'latest-mac.yml': feed([entry('app.zip', 'zip'), entry('app.dmg', 'dmg')]),
+    'app.zip': 'zip',
+    'app.dmg': 'dmg',
+  });
+  const result = await run(['--download']);
+  assert.equal(result.code, 0, result.all);
+  assert.match(result.stdout, /1 with matching hash/);
+  assert.equal(downloads(), 2);
+});
+
+test('a dot where the feed has a dash is broken, with the space explained', async () => {
+  release({ 'latest.yml': feed([entry('My App Setup.exe', 'exe')]), 'My.App.Setup.exe': 'exe' });
+  const { code, stdout } = await run();
+  assert.equal(code, 1);
+  assert.match(stdout, /BROKEN latest\.yml \(Windows\): My-App-Setup\.exe is not in release v1\.0\.0/);
+  assert.match(stdout, /My\.App\.Setup\.exe\. The app name probably has a space/);
+});
+
+test('a name with a space matches a file with a dash', async () => {
+  release({ 'latest.yml': feed([entry('My App.exe', 'exe')]), 'My-App.exe': 'exe' });
+  assert.equal((await run()).code, 0);
+});
+
+test('a missing file is broken, also when its upload never finished', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'app.exe': { content: 'exe', state: 'starter' } });
+  assert.equal((await run()).code, 1);
+});
+
+test('a renamed file is found by its size', async () => {
+  release({ 'latest-mac.yml': feed([entry('app-1.0.0-mac.zip', 'zip content')]), 'app-macos.zip': 'zip content' });
+  const { code, stdout } = await run();
+  assert.equal(code, 1);
+  assert.match(stdout, /app-macos\.zip has exactly the size/);
+});
+
+test('stale size with the right hash is a warning on Windows', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe', { size: 99 })]), 'app.exe': 'exe' });
+  const { code, stdout } = await run();
+  assert.equal(code, 0);
+  assert.match(stdout, /WARNING .*stale size/);
+});
+
+test('stale size with the right hash is broken on macOS', async () => {
+  release({ 'latest-mac.yml': feed([entry('app.zip', 'zip', { size: 99 })]), 'app.zip': 'zip' });
+  const { code, stdout } = await run();
+  assert.equal(code, 1);
+  assert.match(stdout, /right hash but a stale size \(99, really 3\)/);
+});
+
+test('a wrong hash is broken: by size difference, and with --download at equal size', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'other content')]), 'app.exe': 'exe' });
+  assert.equal((await run()).code, 1);
+  releases = [];
+  release({ 'latest.yml': feed([entry('app.exe', 'old')]), 'app.exe': 'new' });
+  assert.equal((await run()).code, 0);
+  const { code, stdout } = await run(['--download']);
+  assert.equal(code, 1);
+  assert.match(stdout, /sha512 of app\.exe does not match/);
+});
+
+test('a missing hash is broken', async () => {
+  release({ 'latest.yml': feed([{ url: 'app.exe' }]), 'app.exe': 'exe' });
+  const { code, stdout } = await run();
+  assert.equal(code, 1);
+  assert.match(stdout, /no sha512/);
+});
+
+test('a folded sha512 and the old top-level form are read', async () => {
+  const folded = `version: 1.0.0\nfiles:\n  - url: app.AppImage\n    sha512: >-\n      ${sha512('linux')}\n    size: 5\n`;
+  release({ 'latest-linux.yml': folded, 'app.AppImage': 'linux', 'latest.yml': `version: 1.0.0\npath: app.exe\nsha512: ${sha512('exe')}\n`, 'app.exe': 'exe' });
+  const { code, stdout } = await run(['--download']);
+  assert.equal(code, 0, stdout);
+  assert.equal(stdout.match(/1 with matching hash/g).length, 2);
+});
+
+test('a hex sha512 is accepted', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe', { sha512: sha512('exe', 'hex') })]), 'app.exe': 'exe' });
+  assert.equal((await run(['--download'])).code, 0);
+});
+
+test('a macOS feed without a zip is broken', async () => {
+  release({ 'latest-mac.yml': feed([entry('app.dmg', 'dmg')]), 'app.dmg': 'dmg' });
+  const { code, stdout } = await run();
+  assert.equal(code, 1);
+  assert.match(stdout, /macOS\): it lists no zip/);
+});
+
+test('a missing or different dmg is a warning', async () => {
+  release({ 'latest-mac.yml': feed([entry('app.zip', 'zip'), entry('a.dmg', 'dmg'), entry('b.dmg', 'dmg', { size: 9 })]), 'app.zip': 'zip', 'b.dmg': 'dmg' });
+  const { code, stdout } = await run();
+  assert.equal(code, 0);
+  assert.equal(stdout.match(/^WARNING/gm).length, 2);
+});
+
+test('an arm64 Linux feed is checked and named', async () => {
+  release({ 'latest-linux-arm64.yml': feed([entry('app-arm64.AppImage', 'x'), entry('app.deb', 'x')]), 'app-arm64.AppImage': 'x' });
+  const { code, stdout } = await run();
+  assert.equal(code, 1);
+  assert.match(stdout, /latest-linux-arm64\.yml \(Linux arm64 \(deb\)\): app\.deb is not in/);
+});
+
+test('a prerelease and a custom channel are checked, other yml files are ignored', async () => {
+  release({ 'beta.yml': 'version: [', 'nightly.yml': feed([entry('gone.exe', 'x')]), 'compose.yml': 'services: {}' }, { tag: 'v1.0.0-beta.1', prerelease: true });
+  assert.equal((await run()).code, 2);
+  const { code, stdout } = await run(['--tag', 'v1.0.0-beta.1']);
+  assert.equal(code, 1);
+  assert.match(stdout, /BROKEN beta\.yml .*not valid YAML/);
+  assert.match(stdout, /BROKEN nightly\.yml .*gone\.exe/);
+  assert.match(stdout, /note compose\.yml: ignored/);
+});
+
+test('a "tag" key in the feed is followed to the other release', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe')], { tag: 'v0.9.0' }) });
+  assert.equal((await run()).code, 1);
+  release({ 'app.exe': 'exe' }, { tag: 'v0.9.0' });
+  const { code, stdout } = await run();
+  assert.equal(code, 0, stdout);
+  assert.match(stdout, /sends updaters to release v0\.9\.0/);
+});
+
+test('a draft needs the token, which stays away from output and storage', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'app.exe': 'exe' }, { draft: true });
+  const without = await run(['--tag', 'v1.0.0']);
+  assert.equal(without.code, 2);
+  assert.match(without.stdout, /needs a token/);
+  for (const args of [[], ['--json']]) {
+    seen = [];
+    const result = await run(['--tag', 'v1.0.0', '--download', ...args], { GH_TOKEN: TOKEN });
+    assert.equal(result.code, 0, result.all);
+    assert.ok(!result.all.includes(TOKEN));
+    assert.ok(seen.filter((item) => item.host === 'api').every((item) => item.auth === `Bearer ${TOKEN}`));
+    assert.equal(downloads(), 2);
+    assert.ok(seen.filter((item) => item.host === 'storage').every((item) => item.auth === undefined));
+  }
+});
+
+test('a token that cannot be sent is not printed', async () => {
+  const result = await run([], { GITHUB_TOKEN: 'secret\nvalue' });
+  assert.equal(result.code, 2);
+  assert.ok(!result.all.includes('secret'));
+});
+
+test('no release, no feed, rate limit and no connection could not be checked', async () => {
+  const unchecked = async (pattern, env) => {
+    const { code, stdout } = await run([], env);
+    assert.equal(code, 2, stdout);
+    assert.match(stdout, pattern);
+    assert.match(stdout, /not a pass/);
+  };
+  await unchecked(/no published release/);
+  release({ 'app.exe': 'exe' });
+  await unchecked(/no latest\*\.yml/);
+  override = [403, {}, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1800000000' }];
+  await unchecked(/rate limit reached until 2027-01-15T08:00:00\.000Z\. Set GITHUB_TOKEN/);
+  override = [500, {}];
+  await unchecked(/HTTP 500/);
+  await unchecked(/network error/, { GITHUB_API_URL: 'http://127.0.0.1:1' });
+});
+
+test('a download that ends early is not a verdict about the hash', async () => {
+  for (const how of [{ truncate: true }, { short: true }]) {
+    releases = [];
+    release({ 'latest.yml': feed([entry('app.exe', 'exe content')]), 'app.exe': { content: 'exe content', ...how } });
+    const { code, stdout } = await run(['--download']);
+    assert.equal(code, 2, stdout);
+    assert.match(stdout, /NOT CHECKED .*download of app\.exe/);
+  }
+});
+
+test('absolute URLs and paths out of the release are not checked and not fetched', async () => {
+  release({ 'latest.yml': feed([entry('https://example.com/app.exe', 'x')]), 'latest-linux.yml': feed([entry('../v2/app.AppImage', 'x')]) });
+  const { code, stdout } = await run(['--download']);
+  assert.equal(code, 2);
+  assert.match(stdout, /is an absolute URL, not checked/);
+  assert.match(stdout, /points outside this release, not checked/);
+  assert.equal(downloads(), 2);
+});
+
+test('broken wins over not checked', async () => {
+  release({ 'latest.yml': feed([entry('https://example.com/app.exe', 'x')]), 'latest-linux.yml': feed([entry('app.deb', 'x')]) });
+  assert.equal((await run()).code, 1);
+});
+
+test('hostile feeds end in a verdict, with clean output', async () => {
+  release({
+    'latest.yml': feed([entry('\u001b[31mx\n::error::y.exe', 'x')]),
+    'latest-linux.yml': { content: 'x', size: 5_000_000 },
+    'latest-mac.yml': feed([entry('constructor.zip', 'x'), entry('__proto__', 'x')]),
+    'alpha.yml': 'a: &a [1]\nversion: 1.0.0\nfiles: {length: 3}\n',
+  });
+  const { code, stdout, stderr } = await run();
+  assert.equal(code, 1);
+  assert.equal(stderr, '');
+  assert.ok(!stdout.includes('\u001b'));
+  assert.ok(!/^::/m.test(stdout));
+  assert.match(stdout, /NOT CHECKED latest-linux\.yml .*larger than 1 MB/);
+  assert.match(stdout, /BROKEN alpha\.yml .*not a list/);
+});
+
+test('more than 100 assets are all read', async () => {
+  const many = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`file-${i}.txt`, 'x']));
+  release({ ...many, 'latest.yml': feed([entry('app.exe', 'exe')]), 'app.exe': 'exe' });
+  assert.equal((await run()).code, 0);
+});
+
+test('--json has a stable shape and the same exit code', async () => {
+  release({ 'latest.yml': feed([entry('My-App.exe', 'exe')]), 'My.App.exe': 'exe' });
+  const { code, stdout } = await run(['--json']);
+  assert.equal(code, 1);
+  const report = JSON.parse(stdout);
+  assert.deepEqual(Object.keys(report), ['schemaVersion', 'repository', 'tag', 'draft', 'feeds', 'findings', 'verdict', 'exitCode', 'appliesIf']);
+  assert.equal(report.verdict, 'broken');
+  assert.equal(report.exitCode, 1);
+  assert.deepEqual(report.feeds, [
+    {
+      name: 'latest.yml',
+      affects: 'Windows',
+      filesFrom: 'v1.0.0',
+      status: 'broken',
+      files: [{ name: 'My-App.exe', usedBy: ['x64', 'ia32', 'arm64'], present: false, size: 'not-checked', hash: 'not-checked' }],
+    },
+  ]);
+  assert.deepEqual(Object.keys(report.findings[0]), ['level', 'feed', 'affects', 'message', 'file', 'cause', 'fix']);
+});
+
+test('bad arguments exit 2', async () => {
+  for (const args of [['extra'], ['--nope'], ['--tag', '']]) assert.equal((await run(args)).code, 2);
+});
