@@ -1,17 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { APPLIES_IF, checkRelease, EXIT, show, verdictOf } from './check.js';
+import { APPLIES_IF, checkRelease, EXIT, PLATFORM, show, verdictOf } from './check.js';
 import { CheckError, createGitHub } from './github.js';
 
-const USAGE = `Usage: latest-yml-check <owner/repo> [--tag <tag>] [--download] [--json]
+const USAGE = `Usage: latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--download] [--json]
 
 Checks that the latest*.yml update feeds of a GitHub release match its files.
 
-  --tag <tag>   release to check (default: the latest release)
-  --download    download and hash every file an updater would fetch
-  --json        print the result as JSON
-  --version     print the version
-  --help        print this text
+  --tag <tag>        release to check (default: the latest release)
+  --platform <list>  only check win, mac or linux, separated by commas
+  --download         download and hash every file an updater would fetch
+  --json             print the result as JSON
+  --version          print the version
+  --help             print this text
 
 GITHUB_TOKEN or GH_TOKEN is used if set. Draft releases need a token and --tag.
 Exit codes: 0 ok or warnings only, 1 broken, 2 could not check.
@@ -21,7 +22,7 @@ const LABEL = { broken: 'BROKEN', warning: 'WARNING', unchecked: 'NOT CHECKED', 
 const RESULT = {
   ok: 'ok',
   warning: 'ok, with warnings',
-  broken: 'broken, installed apps will fail to update',
+  broken: 'broken, electron-updater would fail on this release',
   unchecked: 'could not check everything, this is not a pass',
 };
 
@@ -62,6 +63,7 @@ export async function main(argv, env) {
       allowPositionals: true,
       options: {
         tag: { type: 'string' },
+        platform: { type: 'string' },
         download: { type: 'boolean' },
         json: { type: 'boolean' },
         version: { type: 'boolean' },
@@ -87,11 +89,17 @@ export async function main(argv, env) {
     return 2;
   }
 
+  const platforms = values.platform === undefined ? null : [...new Set(values.platform.split(',').map((item) => item.trim()))];
+  if (platforms?.some((item) => !Object.hasOwn(PLATFORM, item))) {
+    process.stderr.write(`--platform takes win, mac or linux, separated by commas.\n\n${USAGE}`);
+    return 2;
+  }
+
   let result;
   try {
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
     const github = createGitHub({ apiUrl: env.GITHUB_API_URL || 'https://api.github.com', token, repo });
-    result = await checkRelease({ github, repo, tag: values.tag, download: values.download });
+    result = await checkRelease({ github, repo, tag: values.tag, download: values.download, platforms });
   } catch (error) {
     const reason = error instanceof CheckError ? error.message : `internal error (${error.name})`;
     result = { tag: values.tag ?? null, draft: false, feeds: [], findings: [{ level: 'unchecked', message: `${show(reason)}.` }] };

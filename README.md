@@ -2,7 +2,7 @@
 
 For Electron apps that use electron-updater and update from GitHub releases.
 
-electron-updater reads a small feed file from your release: `latest.yml`, `latest-mac.yml` or `latest-linux*.yml`. The feed names the installer files and their sha512 hashes. If it does not match the files in the release, installed apps cannot update, and your build still looks green.
+electron-updater reads a small feed file from your release: `latest.yml`, `latest-mac.yml` or `latest-linux*.yml`. The feed names the installer files and their sha512 hashes. If it does not match the files in the release, the update fails for installed apps, and your build still looks green.
 
 A common cause is an app name with a space. electron-builder writes `My-App-Setup-1.2.0.exe` in the feed, but a file uploaded as `My App Setup 1.2.0.exe` is stored by GitHub as `My.App.Setup.1.2.0.exe`.
 
@@ -16,7 +16,7 @@ BROKEN latest.yml (Windows): My-App-Setup-1.2.0.exe is not in release v1.2.0.
   Fix: rename the release file to My-App-Setup-1.2.0.exe. To prevent it, set "artifactName" in electron-builder to a name without spaces.
 ok latest-mac.yml (macOS): 2 with matching name and size, hash not compared (use --download)
 
-Result: broken, installed apps will fail to update (exit 1). This only applies if the app updates from this GitHub release with electron-updater.
+Result: broken, electron-updater would fail on this release (exit 1). This only applies if the app updates from this GitHub release with electron-updater and does not change the file names itself.
 ```
 
 ## Run it
@@ -31,10 +31,11 @@ node bin/latest-yml-check.js owner/repo
 ```
 
 ```text
-latest-yml-check <owner/repo> [--tag <tag>] [--download] [--json]
+latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--download] [--json]
 ```
 
 - `--tag` picks a release. The default is the latest one.
+- `--platform win,mac` only checks those systems. Use it if your app does not update itself everywhere, for example when the macOS build is unsigned. A system you name must have a feed.
 - `--download` downloads and hashes every file an updater would fetch. Without it, a file is only downloaded when its size differs from the feed or the feed gives no size.
 - `--json` prints the result as JSON.
 
@@ -70,7 +71,7 @@ To check a draft before you publish it, give the job `permissions: contents: wri
 | 1 | Broken: an updater would fail |
 | 2 | Could not check: no release, no feed, network error, rate limit, or a file outside the release |
 
-Broken means a file an updater fetches is missing, its hash is missing or wrong, a macOS feed has no zip, or the feed cannot be read. A wrong size with the right hash is a warning on Windows and Linux. On macOS it is broken, because the updater passes that size on when it installs the zip.
+Broken means a file an updater fetches is missing, its hash is missing or wrong, a macOS feed has no zip, or the feed cannot be read. A wrong size with the right hash is a warning. Correct it on macOS: the updater passes that size on when it installs the zip, and we have not tested what a Mac does with a wrong one.
 
 A missing or different file that no updater fetches, such as a dmg, is a warning.
 
@@ -110,7 +111,7 @@ Bad arguments print a usage text to stderr and exit 2, also with `--json`.
 
 ## What it does not check
 
-- Whether your app updates from this release at all. It cannot see your app's settings.
+- Whether your app updates from this release at all, or changes the names in the feed before it downloads. It cannot see your app's code or settings.
 - A feed you forgot to upload. It only checks the feeds that are there and lists them.
 - Hashes of files whose size matches, unless you use `--download`.
 - Files at absolute URLs. These are reported as not checked.

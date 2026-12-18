@@ -2,10 +2,10 @@ import { expectedHash, FeedError, parseFeed, parseFeedName, pickFiles, resolveFe
 import { CheckError } from './github.js';
 
 const MAX_FEED_BYTES = 1024 * 1024;
-const PLATFORM = { win: 'Windows', mac: 'macOS', linux: 'Linux' };
+export const PLATFORM = { win: 'Windows', mac: 'macOS', linux: 'Linux' };
 const CLIENT = { mac: { x64: 'Intel', arm64: 'Apple silicon' } };
 
-export const APPLIES_IF = 'This only applies if the app updates from this GitHub release with electron-updater.';
+export const APPLIES_IF = 'This only applies if the app updates from this GitHub release with electron-updater and does not change the file names itself.';
 export const EXIT = { ok: 0, warning: 0, broken: 1, unchecked: 2 };
 
 /** Names come from the release, so make them safe for a terminal or a CI log. */
@@ -47,11 +47,12 @@ function describeClients({ platform, arch }, clients, total) {
   return `${base} ${clients.map((client) => CLIENT[platform]?.[client] ?? client).join('/')}`;
 }
 
-export async function checkRelease({ github, tag, repo, download = false }) {
+export async function checkRelease({ github, tag, repo, download = false, platforms = null }) {
   const release = await github.release(tag);
   const report = { tag: release.tag, draft: release.draft, feeds: [], findings: [] };
   const digests = new Map();
   const releases = new Map([[release.tag, release.assets]]);
+  const covered = new Set();
   const known = new Set(['latest', 'alpha', 'beta', tagChannel(release.tag)]);
 
   const digest = (asset, algorithm) => {
@@ -71,7 +72,7 @@ export async function checkRelease({ github, tag, repo, download = false }) {
     return releases.get(name);
   }
 
-  async function checkFile(feed, file, usedBy, target, assets, add) {
+  async function checkFile(feed, file, usedBy, platform, assets, add) {
     const used = usedBy.length > 0;
     const name = show(file.name ?? file.url);
     const result = { name: file.name ?? file.url, usedBy, present: null, size: 'not-checked', hash: 'not-checked' };
@@ -112,11 +113,10 @@ export async function checkRelease({ github, tag, repo, download = false }) {
     result.hash = actual.toString(expected.encoding) === expected.value ? 'match' : 'mismatch';
     if (result.hash === 'mismatch') {
       fail(`the ${expected.algorithm} of ${name} does not match the feed.`, rebuild);
-    } else if (stale && target.platform === 'mac') {
-      // MacUpdater sends the feed size as Content-Length when it hands the zip to Squirrel.Mac.
-      fail(`${name} has the right hash but a stale size (${show(size)}, really ${asset.size}). The macOS updater relies on that size.`, rebuild);
     } else if (stale) {
-      add('warning', `${name} has a stale size in the feed, but its hash is right.`, { file: result.name }, usedBy);
+      // MacUpdater sends the feed size as Content-Length when it hands the zip to Squirrel.Mac.
+      const risk = platform === 'mac' ? ' The macOS updater passes this size on when it installs, so correct it.' : '';
+      add('warning', `${name} has a stale size in the feed (${show(size)}, really ${asset.size}), but its hash is right.${risk}`, { file: result.name }, usedBy);
     }
   }
 
@@ -166,7 +166,7 @@ export async function checkRelease({ github, tag, repo, download = false }) {
       for (const file of files) {
         const usedBy = picks.filter((pick) => pick.fetches.includes(file)).map((pick) => pick.client);
         try {
-          await checkFile(feed, file, usedBy, target, assets, add);
+          await checkFile(feed, file, usedBy, target.platform, assets, add);
         } catch (error) {
           if (!(error instanceof CheckError)) throw error;
           add('unchecked', `could not check ${show(file.name)}: ${show(error.message)}.`, { file: file.name }, usedBy);
@@ -184,9 +184,20 @@ export async function checkRelease({ github, tag, repo, download = false }) {
 
   for (const asset of release.assets) {
     const target = parseFeedName(asset.name);
-    if (target) await checkFeed(asset, target);
+    if (!target) continue;
+    if (platforms && !platforms.includes(target.platform)) {
+      report.findings.push({ level: 'note', feed: asset.name, message: 'skipped, --platform leaves it out.' });
+      continue;
+    }
+    await checkFeed(asset, target);
+    covered.add(target.platform);
   }
-  if (report.feeds.length === 0) {
+  for (const platform of platforms ?? []) {
+    if (!covered.has(platform)) {
+      report.findings.push({ level: 'unchecked', message: `release ${show(release.tag)} has no update feed for ${PLATFORM[platform]}.` });
+    }
+  }
+  if (!platforms && report.feeds.length === 0) {
     report.findings.push({ level: 'unchecked', message: `release ${show(release.tag)} has no latest*.yml or other update feed.` });
   }
   return report;

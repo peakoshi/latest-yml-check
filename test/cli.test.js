@@ -152,11 +152,31 @@ test('stale size with the right hash is a warning on Windows', async () => {
   assert.match(stdout, /WARNING .*stale size/);
 });
 
-test('stale size with the right hash is broken on macOS', async () => {
-  release({ 'latest-mac.yml': feed([entry('app.zip', 'zip', { size: 99 })]), 'app.zip': 'zip' });
+test('stale size with the right hash is a warning on Linux and macOS too, and macOS says why to fix it', async () => {
+  release({
+    'latest-linux.yml': feed([entry('app.AppImage', 'image', { size: 1 })]),
+    'latest-mac.yml': feed([entry('app.zip', 'zip', { size: 99 })]),
+    'app.AppImage': 'image',
+    'app.zip': 'zip',
+  });
   const { code, stdout } = await run();
-  assert.equal(code, 1);
-  assert.match(stdout, /right hash but a stale size \(99, really 3\)/);
+  assert.equal(code, 0, stdout);
+  assert.match(stdout, /WARNING latest-linux\.yml .*stale size in the feed \(1, really 5\), but its hash is right\.\n/);
+  assert.match(stdout, /WARNING latest-mac\.yml .*stale size in the feed \(99, really 3\).*passes this size on/);
+});
+
+test('names that differ only in case are the same file, as on GitHub', async () => {
+  release({ 'latest.yml': feed([entry('My-App-setup.EXE', 'exe')]), 'my-app-Setup.exe': 'exe' });
+  for (const args of [[], ['--download']]) {
+    const { code, stdout } = await run(args);
+    assert.equal(code, 0, stdout);
+    assert.doesNotMatch(stdout, /BROKEN|WARNING/);
+  }
+});
+
+test('the exact name wins over one that differs in case', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'right')]), 'App.exe': 'wrong', 'app.exe': 'right' });
+  assert.equal((await run(['--download'])).code, 0);
 });
 
 test('a wrong hash is broken: by size difference, and with --download at equal size', async () => {
@@ -229,6 +249,40 @@ test('a "tag" key in the feed is followed to the other release', async () => {
   const { code, stdout } = await run();
   assert.equal(code, 0, stdout);
   assert.match(stdout, /sends updaters to release v0\.9\.0/);
+});
+
+test('a feed kept for old installs can name an older release, also with another case or a stale size', async () => {
+  const old = { version: '0.0.40', tag: 'v0.0.40' };
+  release({
+    'latest.yml': feed([entry('App-Setup-0.0.40.exe', 'old exe')], old),
+    'latest-mac.yml': feed([entry('app-0.0.40.zip', 'old zip', { size: 99 })], old),
+    'stable.yml': feed([entry('App-Setup.exe', 'new exe')], { version: '2.4.0' }),
+    'App-Setup.exe': 'new exe',
+  }, { tag: 'v2.4.0' });
+  release({ 'App-Setup-0.0.40.exe': 'old exe', 'App-0.0.40.zip': 'old zip' }, { tag: 'v0.0.40' });
+  const { code, stdout } = await run();
+  assert.equal(code, 0, stdout);
+  assert.doesNotMatch(stdout, /BROKEN/);
+});
+
+test('an old version named without a "tag" key is looked up in this release, and is broken when absent', async () => {
+  release({ 'latest.yml': feed([entry('App-Setup-0.0.40.exe', 'old exe')], { version: '0.0.40' }), 'App-Setup.exe': 'new exe' }, { tag: 'v2.4.0' });
+  release({ 'App-Setup-0.0.40.exe': 'old exe' }, { tag: 'v0.0.40' });
+  const { code, stdout } = await run();
+  assert.equal(code, 1, stdout);
+  assert.match(stdout, /App-Setup-0\.0\.40\.exe is not in release v2\.4\.0/);
+});
+
+test('--platform leaves out systems the app does not update on', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'latest-mac.yml': feed([entry('gone.zip', 'zip')]), 'app.exe': 'exe' });
+  assert.equal((await run()).code, 1);
+  const only = await run(['--platform', 'win']);
+  assert.equal(only.code, 0, only.all);
+  assert.match(only.stdout, /note latest-mac\.yml: skipped, --platform leaves it out/);
+  assert.equal((await run(['--platform', 'win,mac'])).code, 1);
+  const absent = await run(['--platform', 'win, linux']);
+  assert.equal(absent.code, 2, absent.all);
+  assert.match(absent.stdout, /no update feed for Linux/);
 });
 
 test('a draft needs the token, which stays away from output and storage', async () => {
@@ -337,5 +391,5 @@ test('--json has a stable shape and the same exit code', async () => {
 });
 
 test('bad arguments exit 2', async () => {
-  for (const args of [['extra'], ['--nope'], ['--tag', '']]) assert.equal((await run(args)).code, 2);
+  for (const args of [['extra'], ['--nope'], ['--tag', ''], ['--platform', ''], ['--platform', 'win,bsd']]) assert.equal((await run(args)).code, 2);
 });
