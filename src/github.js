@@ -87,7 +87,7 @@ export function createGitHub({ apiUrl, token, repo }) {
         if (release?.draft && release.tag_name === tag) return release;
       }
     }
-    throw new CheckError(`no release with tag ${tag}${token ? '' : ' (a draft or private release needs a token)'}`, 404);
+    throw new CheckError(`no release with tag ${tag}${token ? ' (a draft needs a token with write access)' : ' (a draft or private release needs a token)'}`, 404);
   }
 
   /** Read an asset to the end, or fail. `onChunk` sees every chunk, nothing is kept here. */

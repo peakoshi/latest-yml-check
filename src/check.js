@@ -44,7 +44,7 @@ function explainMissing(file, assets) {
 function describeClients({ platform, arch }, clients, total) {
   const base = PLATFORM[platform] + (arch && arch !== 'x64' ? ` ${arch}` : '');
   if (clients.length === 0 || (platform !== 'linux' && clients.length === total)) return base;
-  return `${base} (${clients.map((client) => CLIENT[platform]?.[client] ?? client).join(', ')})`;
+  return `${base} ${clients.map((client) => CLIENT[platform]?.[client] ?? client).join('/')}`;
 }
 
 export async function checkRelease({ github, tag, repo, download = false }) {

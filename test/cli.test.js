@@ -202,13 +202,14 @@ test('a missing or different dmg is a warning', async () => {
   const { code, stdout } = await run();
   assert.equal(code, 0);
   assert.equal(stdout.match(/^WARNING/gm).length, 2);
+  assert.match(stdout, /^ok latest-mac\.yml .*1 with matching name and size, hash not compared/m);
 });
 
 test('an arm64 Linux feed is checked and named', async () => {
   release({ 'latest-linux-arm64.yml': feed([entry('app-arm64.AppImage', 'x'), entry('app.deb', 'x')]), 'app-arm64.AppImage': 'x' });
   const { code, stdout } = await run();
   assert.equal(code, 1);
-  assert.match(stdout, /latest-linux-arm64\.yml \(Linux arm64 \(deb\)\): app\.deb is not in/);
+  assert.match(stdout, /latest-linux-arm64\.yml \(Linux arm64 deb\): app\.deb is not in/);
 });
 
 test('a prerelease and a custom channel are checked, other yml files are ignored', async () => {

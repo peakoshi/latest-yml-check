@@ -1,0 +1,124 @@
+# latest-yml-check
+
+For Electron apps that use electron-updater and update from GitHub releases.
+
+electron-updater reads a small feed file from your release: `latest.yml`, `latest-mac.yml` or `latest-linux*.yml`. The feed names the installer files and their sha512 hashes. If it does not match the files in the release, installed apps cannot update, and your build still looks green.
+
+A common cause is an app name with a space. electron-builder writes `My-App-Setup-1.2.0.exe` in the feed, but a file uploaded as `My App Setup 1.2.0.exe` is stored by GitHub as `My.App.Setup.1.2.0.exe`.
+
+This tool reads the published release and tells you:
+
+```text
+latest-yml-check example/my-app v1.2.0
+
+BROKEN latest.yml (Windows): My-App-Setup-1.2.0.exe is not in release v1.2.0.
+  Cause: the release has My.App.Setup.1.2.0.exe. The app name probably has a space: electron-builder writes a dash in the feed, GitHub stores a dot.
+  Fix: rename the release file to My-App-Setup-1.2.0.exe. To prevent it, set "artifactName" in electron-builder to a name without spaces.
+ok latest-mac.yml (macOS): 2 with matching name and size, hash not compared (use --download)
+
+Result: broken, installed apps will fail to update (exit 1). This only applies if the app updates from this GitHub release with electron-updater.
+```
+
+## Run it
+
+Needs Node.js 22 or newer. It is not on npm yet, so run it from a checkout:
+
+```sh
+git clone https://github.com/peakoshi/latest-yml-check.git
+cd latest-yml-check
+npm ci --ignore-scripts
+node bin/latest-yml-check.js owner/repo
+```
+
+```text
+latest-yml-check <owner/repo> [--tag <tag>] [--download] [--json]
+```
+
+- `--tag` picks a release. The default is the latest one.
+- `--download` downloads and hashes every file an updater would fetch. Without it, a file is only downloaded when its size differs from the feed or the feed gives no size.
+- `--json` prints the result as JSON.
+
+`GITHUB_TOKEN` or `GH_TOKEN` is used if set. It is only sent to the GitHub API, not to the storage host that serves the files. `GITHUB_API_URL` changes the API address for GitHub Enterprise.
+
+## GitHub Actions
+
+Run it after the files are uploaded:
+
+```yaml
+- uses: actions/checkout@v6
+  with:
+    repository: peakoshi/latest-yml-check
+    path: latest-yml-check
+    persist-credentials: false
+- uses: actions/setup-node@v6
+  with:
+    node-version: 24
+- run: npm ci --ignore-scripts
+  working-directory: latest-yml-check
+- run: node latest-yml-check/bin/latest-yml-check.js "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --download
+  env:
+    GITHUB_TOKEN: ${{ github.token }}
+```
+
+To check a draft before you publish it, give the job `permissions: contents: write`. GitHub only shows drafts to tokens with write access.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | No problem found, or warnings only |
+| 1 | Broken: an updater would fail |
+| 2 | Could not check: no release, no feed, network error, rate limit, or a file outside the release |
+
+Broken means a file an updater fetches is missing, its hash is missing or wrong, a macOS feed has no zip, or the feed cannot be read. A wrong size with the right hash is a warning on Windows and Linux. On macOS it is broken, because the updater passes that size on when it installs the zip.
+
+A missing or different file that no updater fetches, such as a dmg, is a warning.
+
+## JSON
+
+```json
+{
+  "schemaVersion": 1,
+  "repository": "example/my-app",
+  "tag": "v1.2.0",
+  "draft": false,
+  "feeds": [
+    {
+      "name": "latest.yml",
+      "affects": "Windows",
+      "filesFrom": "v1.2.0",
+      "status": "broken",
+      "files": [
+        { "name": "My-App.exe", "usedBy": ["x64", "ia32", "arm64"], "present": false, "size": "not-checked", "hash": "not-checked" }
+      ]
+    }
+  ],
+  "findings": [
+    { "level": "broken", "feed": "latest.yml", "affects": "Windows", "message": "...", "file": "My-App.exe", "cause": "...", "fix": "..." }
+  ],
+  "verdict": "broken",
+  "exitCode": 1,
+  "appliesIf": "..."
+}
+```
+
+- `verdict` and `status`: `ok`, `warning`, `broken` or `unchecked`.
+- `level`: `broken`, `unchecked`, `warning` or `note`. A note never changes the verdict. `feed`, `affects`, `file`, `cause` and `fix` are left out when they do not apply.
+- `present`: `true`, `false` or `null` (not checked). `size`: `match`, `different` or `not-checked`. `hash`: `match`, `mismatch` or `not-checked`.
+
+Bad arguments print a usage text to stderr and exit 2, also with `--json`.
+
+## What it does not check
+
+- Whether your app updates from this release at all. It cannot see your app's settings.
+- A feed you forgot to upload. It only checks the feeds that are there and lists them.
+- Hashes of files whose size matches, unless you use `--download`.
+- Files at absolute URLs. These are reported as not checked.
+- Code signing, `.blockmap` files, staged rollouts and minimum system versions.
+- The update itself. Nothing is installed or run.
+
+Updating a deb, rpm or pacman install needs an electron-updater version that supports it. If yours does not, a problem with those files does not affect you.
+
+## License
+
+MIT. Not affiliated with Electron, electron-builder or electron-updater.

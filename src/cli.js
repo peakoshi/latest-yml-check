@@ -28,11 +28,11 @@ const RESULT = {
 function feedSummary(feed) {
   const used = feed.files.filter((file) => file.usedBy.length > 0);
   const hashed = used.filter((file) => file.hash === 'match').length;
-  const rest = used.length - hashed;
+  const rest = used.filter((file) => file.hash === 'not-checked' && file.size === 'match').length;
   const parts = [];
   if (hashed) parts.push(`${hashed} with matching hash`);
   if (rest) parts.push(`${rest} with matching name and size, hash not compared (use --download)`);
-  return `${feed.name} (${feed.affects}): ${parts.join(', ')}`;
+  return parts.length > 0 ? `ok ${show(feed.name)} (${feed.affects}): ${parts.join(', ')}` : null;
 }
 
 function format(report) {
@@ -46,7 +46,8 @@ function format(report) {
     }
   }
   for (const feed of report.feeds) {
-    if (feed.status === 'ok' && feed.files.length > 0) lines.push(`ok ${feedSummary(feed)}`);
+    const summary = ['ok', 'warning'].includes(feed.status) ? feedSummary(feed) : null;
+    if (summary) lines.push(summary);
     if (feed.filesFrom !== report.tag) lines.push(`note ${show(feed.name)}: its "tag" key sends updaters to release ${show(feed.filesFrom)}.`);
   }
   lines.push('', `Result: ${RESULT[report.verdict]} (exit ${report.exitCode}). ${APPLIES_IF}`, '');
