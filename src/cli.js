@@ -3,12 +3,14 @@ import { parseArgs } from 'node:util';
 import { APPLIES_IF, checkRelease, EXIT, PLATFORM, show, verdictOf } from './check.js';
 import { CheckError, createGitHub } from './github.js';
 
-const USAGE = `Usage: latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--download] [--json]
+const USAGE = `Usage: latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--channel <list>]
+                        [--download] [--json]
 
 Checks that the latest*.yml update feeds of a GitHub release match its files.
 
   --tag <tag>        release to check (default: the latest release)
   --platform <list>  only check win, mac or linux, separated by commas
+  --channel <list>   custom channels your app sets, so that problems in them fail
   --download         download and hash every file an updater would fetch
   --json             print the result as JSON
   --version          print the version
@@ -64,6 +66,7 @@ export async function main(argv, env) {
       options: {
         tag: { type: 'string' },
         platform: { type: 'string' },
+        channel: { type: 'string' },
         download: { type: 'boolean' },
         json: { type: 'boolean' },
         version: { type: 'boolean' },
@@ -89,9 +92,11 @@ export async function main(argv, env) {
     return 2;
   }
 
-  const platforms = values.platform === undefined ? null : [...new Set(values.platform.split(',').map((item) => item.trim()))];
-  if (platforms?.some((item) => !Object.hasOwn(PLATFORM, item))) {
-    process.stderr.write(`--platform takes win, mac or linux, separated by commas.\n\n${USAGE}`);
+  const list = (value) => [...new Set(value.split(',').map((item) => item.trim()))];
+  const platforms = values.platform === undefined ? null : list(values.platform);
+  const channels = values.channel === undefined ? [] : list(values.channel);
+  if (platforms?.some((item) => !Object.hasOwn(PLATFORM, item)) || channels.includes('')) {
+    process.stderr.write(`--platform takes win, mac or linux, --channel takes channel names. Separate them with commas.\n\n${USAGE}`);
     return 2;
   }
 
@@ -99,7 +104,7 @@ export async function main(argv, env) {
   try {
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
     const github = createGitHub({ apiUrl: env.GITHUB_API_URL || 'https://api.github.com', token, repo });
-    result = await checkRelease({ github, repo, tag: values.tag, download: values.download, platforms });
+    result = await checkRelease({ github, repo, tag: values.tag, download: values.download, platforms, channels });
   } catch (error) {
     const reason = error instanceof CheckError ? error.message : `internal error (${error.name})`;
     result = { tag: values.tag ?? null, draft: false, feeds: [], findings: [{ level: 'unchecked', message: `${show(reason)}.` }] };

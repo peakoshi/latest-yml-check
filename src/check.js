@@ -47,13 +47,13 @@ function describeClients({ platform, arch }, clients, total) {
   return `${base} ${clients.map((client) => CLIENT[platform]?.[client] ?? client).join('/')}`;
 }
 
-export async function checkRelease({ github, tag, repo, download = false, platforms = null }) {
+export async function checkRelease({ github, tag, repo, download = false, platforms = null, channels = [] }) {
   const release = await github.release(tag);
   const report = { tag: release.tag, draft: release.draft, feeds: [], findings: [] };
   const digests = new Map();
   const releases = new Map([[release.tag, release.assets]]);
-  const covered = new Set();
-  const known = new Set(['latest', 'alpha', 'beta', tagChannel(release.tag)]);
+  const covered = { platforms: new Set(), channels: new Set() };
+  const known = new Set(['latest', 'alpha', 'beta', tagChannel(release.tag), ...channels]);
 
   const digest = (asset, algorithm) => {
     const key = `${asset.id}:${algorithm}`;
@@ -123,11 +123,13 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
   async function checkFeed(asset, target) {
     const feed = { name: asset.name, affects: describeClients(target, [], 0), filesFrom: release.tag, status: 'ok', files: [] };
     let total = 0;
-    const add = (level, message, extra = {}, clients = []) => {
+    const isKnown = known.has(target.channel);
+    const add = (found, message, extra = {}, clients = []) => {
+      // No app reads a custom channel unless it sets it, so only --channel makes these fail.
+      const level = !isKnown && found === 'broken' ? 'warning' : found;
       report.findings.push({ level, feed: asset.name, affects: describeClients(target, clients, total), message, ...extra });
       if (level !== 'note' && (feed.status === 'ok' || level === 'broken' || (level === 'unchecked' && feed.status === 'warning'))) feed.status = level;
     };
-    const isKnown = known.has(target.channel);
     try {
       if (asset.size > MAX_FEED_BYTES) throw new CheckError('it is larger than 1 MB');
       const text = await github.text(asset);
@@ -147,7 +149,12 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
         }
       }
       report.feeds.push(feed);
-      const resolved = resolveFeed(parseFeed(text), repo, release.tag);
+      if (!isKnown) {
+        add('note', `updaters only read this feed if the app sets the channel "${show(target.channel)}". If yours does, add --channel ${show(target.channel)} so problems here fail.`);
+      }
+      const info = parseFeed(text);
+      if (info.files == null && info.path == null) throw new CheckError('it has no "files" or "path", so it is not an electron-updater feed');
+      const resolved = resolveFeed(info, repo, release.tag);
       feed.filesFrom = resolved.tag;
       const assets = await assetsOf(resolved.tag);
       const picks = pickFiles(target, resolved);
@@ -155,7 +162,10 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
       if (total === 0) add('warning', 'it lists no AppImage, deb, rpm or pacman file, so no Linux app updates from it.');
       const unusable = picks.filter((pick) => !pick.usable && pick.listed !== false).map((pick) => pick.client);
       if (unusable.length > 0 && target.platform === 'mac') {
-        add('broken', 'it lists no zip file. macOS apps update from a zip, not a dmg.', { fix: 'add the "zip" target next to "dmg" in electron-builder.' }, unusable);
+        // Common on purpose: an unsigned macOS app cannot update itself.
+        const level = platforms ? 'broken' : 'warning';
+        const why = platforms ? '' : ' That is fine if your macOS app does not update itself.';
+        add(level, `it lists no zip file. macOS apps update from a zip, not a dmg.${why}`, { fix: 'add the "zip" target next to "dmg" in electron-builder.' }, unusable);
       } else if (unusable.length > 0) {
         add('warning', 'it lists no exe file. The updater takes the first file instead.', {}, unusable);
       }
@@ -190,12 +200,15 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
       continue;
     }
     await checkFeed(asset, target);
-    covered.add(target.platform);
+    covered.platforms.add(target.platform);
+    covered.channels.add(target.channel);
   }
-  for (const platform of platforms ?? []) {
-    if (!covered.has(platform)) {
-      report.findings.push({ level: 'unchecked', message: `release ${show(release.tag)} has no update feed for ${PLATFORM[platform]}.` });
-    }
+  const absent = [
+    ...(platforms ?? []).filter((item) => !covered.platforms.has(item)).map((item) => PLATFORM[item]),
+    ...channels.filter((item) => !covered.channels.has(item)).map((item) => `channel ${show(item)}`),
+  ];
+  for (const wanted of absent) {
+    report.findings.push({ level: 'unchecked', message: `release ${show(release.tag)} has no update feed for ${wanted}.` });
   }
   if (!platforms && report.feeds.length === 0) {
     report.findings.push({ level: 'unchecked', message: `release ${show(release.tag)} has no latest*.yml or other update feed.` });

@@ -210,11 +210,47 @@ test('a hex sha512 is accepted', async () => {
   assert.equal((await run(['--download'])).code, 0);
 });
 
-test('a macOS feed without a zip is broken', async () => {
+test('a macOS feed without a zip is a warning, and broken when macOS is named', async () => {
   release({ 'latest-mac.yml': feed([entry('app.dmg', 'dmg')]), 'app.dmg': 'dmg' });
   const { code, stdout } = await run();
-  assert.equal(code, 1);
-  assert.match(stdout, /macOS\): it lists no zip/);
+  assert.equal(code, 0, stdout);
+  assert.match(stdout, /WARNING .*macOS\): it lists no zip.*fine if your macOS app does not update itself/);
+  const named = await run(['--platform', 'mac']);
+  assert.equal(named.code, 1, named.all);
+  assert.match(named.stdout, /BROKEN .*it lists no zip/);
+});
+
+test('problems in a custom channel are warnings, and broken when the channel is named', async () => {
+  release({
+    'latest.yml': feed([entry('app.exe', 'exe')]),
+    'bit-latest.yml': feed([entry('app.exe', 'exe'), entry('gone.7z', 'x')]),
+    'stable-mac.yml': feed([entry('gone.zip', 'zip')]),
+    'app.exe': 'exe',
+  });
+  const { code, stdout } = await run();
+  assert.equal(code, 0, stdout);
+  assert.match(stdout, /WARNING stable-mac\.yml .*gone\.zip is not in release/);
+  assert.match(stdout, /only read this feed if the app sets the channel "stable"/);
+  assert.equal((await run(['--channel', 'stable'])).code, 1);
+  assert.equal((await run(['--channel', 'bit-latest'])).code, 0);
+  const absent = await run(['--channel', 'win']);
+  assert.equal(absent.code, 2, absent.all);
+  assert.match(absent.stdout, /no update feed for channel win/);
+});
+
+test('a custom channel that could not be checked is still not a pass', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'stable.yml': feed([entry('big.exe', 'big exe', { size: 1 })]), 'app.exe': 'exe', 'big.exe': { content: 'big exe', truncate: true } });
+  assert.equal((await run()).code, 2);
+});
+
+test('a latest.yml in another format could not be checked, an empty file list is broken', async () => {
+  release({ 'latest.yml': 'version: 2.0.5\nchangelog: text\n' });
+  const { code, stdout } = await run();
+  assert.equal(code, 2, stdout);
+  assert.match(stdout, /not an electron-updater feed/);
+  releases = [];
+  release({ 'latest.yml': 'version: 2.0.5\nfiles: []\n' });
+  assert.equal((await run()).code, 1);
 });
 
 test('a missing or different dmg is a warning', async () => {
@@ -238,7 +274,7 @@ test('a prerelease and a custom channel are checked, other yml files are ignored
   const { code, stdout } = await run(['--tag', 'v1.0.0-beta.1']);
   assert.equal(code, 1);
   assert.match(stdout, /BROKEN beta\.yml .*not valid YAML/);
-  assert.match(stdout, /BROKEN nightly\.yml .*gone\.exe/);
+  assert.match(stdout, /WARNING nightly\.yml .*gone\.exe/);
   assert.match(stdout, /note compose\.yml: ignored/);
 });
 
@@ -391,5 +427,5 @@ test('--json has a stable shape and the same exit code', async () => {
 });
 
 test('bad arguments exit 2', async () => {
-  for (const args of [['extra'], ['--nope'], ['--tag', ''], ['--platform', ''], ['--platform', 'win,bsd']]) assert.equal((await run(args)).code, 2);
+  for (const args of [['extra'], ['--nope'], ['--tag', ''], ['--platform', ''], ['--platform', 'win,bsd'], ['--channel', '']]) assert.equal((await run(args)).code, 2);
 });

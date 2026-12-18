@@ -31,11 +31,12 @@ node bin/latest-yml-check.js owner/repo
 ```
 
 ```text
-latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--download] [--json]
+latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--channel <list>] [--download] [--json]
 ```
 
 - `--tag` picks a release. The default is the latest one.
 - `--platform win,mac` only checks those systems. Use it if your app does not update itself everywhere, for example when the macOS build is unsigned. A system you name must have a feed.
+- `--channel stable` names a channel your app sets itself. By default only `latest`, `alpha`, `beta` and the channel of a prerelease tag can fail the check. Problems in other feeds are warnings, because no app reads them unless it sets that channel.
 - `--download` downloads and hashes every file an updater would fetch. Without it, a file is only downloaded when its size differs from the feed or the feed gives no size.
 - `--json` prints the result as JSON.
 
@@ -69,9 +70,9 @@ To check a draft before you publish it, give the job `permissions: contents: wri
 | --- | --- |
 | 0 | No problem found, or warnings only |
 | 1 | Broken: an updater would fail |
-| 2 | Could not check: no release, no feed, network error, rate limit, or a file outside the release |
+| 2 | Could not check: no release, no feed, a feed in another format, network error, rate limit, or a file outside the release |
 
-Broken means a file an updater fetches is missing, its hash is missing or wrong, a macOS feed has no zip, or the feed cannot be read. A wrong size with the right hash is a warning. Correct it on macOS: the updater passes that size on when it installs the zip, and we have not tested what a Mac does with a wrong one.
+Broken means a file an updater fetches is missing, its hash is missing or wrong, or the feed cannot be read. A macOS feed without a zip is a warning, because many apps do not update themselves on macOS. With `--platform mac` it is broken. A wrong size with the right hash is a warning. Correct it on macOS: the updater passes that size on when it installs the zip, and we have not tested what a Mac does with a wrong one.
 
 A missing or different file that no updater fetches, such as a dmg, is a warning.
 
