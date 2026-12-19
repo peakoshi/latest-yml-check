@@ -63,8 +63,10 @@ export function resolveFeed(info, repo, releaseTag) {
     throw new FeedError('its "version" is missing or not a valid version such as 1.2.3');
   }
   // A "tag" key in the feed replaces the release tag, so files can live in another release.
-  if (Object.hasOwn(info, 'tag') && typeof info.tag !== 'string') throw new FeedError('its "tag" is not a string');
-  const tag = info.tag ?? releaseTag;
+  if (Object.hasOwn(info, 'tag') && !['string', 'number'].includes(typeof info.tag)) {
+    throw new FeedError('its "tag" must be a string or number');
+  }
+  const tag = Object.hasOwn(info, 'tag') ? String(info.tag) : releaseTag;
   let list = info.files;
   if (!(list?.length > 0)) {
     if (info.path == null) throw new FeedError('it lists no files');

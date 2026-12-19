@@ -34,6 +34,12 @@ test('a "tag" key in the feed replaces the release tag', () => {
   assert.equal(feed.files[0].pathname, '/o/r/releases/download/v0.9.0/x.exe');
 });
 
+test('a numeric YAML tag still names a release', () => {
+  const feed = resolve(['x.exe'], { tag: 2024 });
+  assert.equal(feed.tag, '2024');
+  assert.equal(feed.files[0].pathname, '/o/r/releases/download/2024/x.exe');
+});
+
 test('each Windows architecture gets its own exe, or the first one', () => {
   assert.deepEqual(picked('latest.yml', ['a.exe', 'a-arm64.exe']), { x64: ['a.exe'], ia32: ['a.exe'], arm64: ['a-arm64.exe'] });
   assert.deepEqual(picked('latest.yml', ['a.msi']), { x64: ['a.msi'], ia32: ['a.msi'], arm64: ['a.msi'] });
