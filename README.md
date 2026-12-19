@@ -75,7 +75,9 @@ To check a draft before you publish it, give the job `permissions: contents: wri
 | 1 | Broken: an updater would fail |
 | 2 | Could not check: no release, no feed, a feed in another format, network error, rate limit, or a file outside the release |
 
-A missing installer, a mismatched hash, or an unreadable update feed can break an update. A web installer package with no hash gets a warning because the updater skips that check. A missing macOS zip also gets a warning unless you request `--platform mac`. Problems in a custom channel remain warnings until you request that channel.
+A missing installer, a mismatched hash, or an unreadable update feed can break an update. A web installer package with no hash gets a warning because the updater skips that check.
+
+If a macOS feed lists no zip, you get a warning unless you request `--platform mac`. If the feed lists a zip that the updater needs and the release lacks that file, the check fails. Problems in a custom channel remain warnings until you request that channel.
 
 A wrong size with the right hash gets a warning. Correct it on macOS because the updater passes that size on when it installs the zip. We have not tested what a Mac does with a wrong one.
 
