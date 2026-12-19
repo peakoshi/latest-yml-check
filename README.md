@@ -21,7 +21,14 @@ Result: broken, electron-updater would fail on this release (exit 1). This only 
 
 ## Run it
 
-Needs Node.js 22 or newer. It is not on npm yet, so run it from a checkout:
+Use Node.js 22 or newer. Install the package directly from the [GitHub release](https://github.com/peakoshi/latest-yml-check/releases/tag/v0.1.1).
+
+```sh
+npm install --global https://github.com/peakoshi/latest-yml-check/releases/download/v0.1.1/peakoshi-latest-yml-check-0.1.1.tgz
+latest-yml-check owner/repo
+```
+
+To run from a checkout:
 
 ```sh
 git clone https://github.com/peakoshi/latest-yml-check.git
@@ -35,7 +42,7 @@ latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--channel <list
 ```
 
 - `--tag` picks one release. The default is the latest one. You can repeat `--platform` and `--channel` to combine lists.
-- `--platform win,mac` only checks those systems. Use it if your app does not update itself everywhere, for example when the macOS build is unsigned. A system you name must have a feed.
+- `--platform win,mac` only checks those systems. Each needs a feed on a default channel or a channel you name. If your only Windows feed is `stable.yml`, use `--platform win --channel stable`.
 - `--channel stable` names a channel your app sets itself. By default only `latest`, `alpha`, `beta` and the channel of a prerelease tag can fail the check. Problems in other feeds are warnings, because no app reads them unless it sets that channel.
 - `--download` downloads and hashes every file an updater would fetch. Without it, a file is only downloaded when its size differs from the feed or the feed gives no size.
 - `--json` prints the result as JSON.
@@ -52,7 +59,7 @@ Run it after the files are uploaded:
 - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
   with:
     repository: peakoshi/latest-yml-check
-    ref: v0.1.0
+    ref: v0.1.1
     path: latest-yml-check
     persist-credentials: false
 - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

@@ -193,8 +193,11 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
         add('unchecked', `could not check this feed: ${show(error.message)}.`);
       } else throw error;
     }
-    covered.platforms.add(target.platform);
-    covered.channels.add(target.channel);
+    // A custom name like latest-mac-arm64.yml could otherwise count as a Windows feed.
+    if (isKnown) {
+      covered.platforms.add(target.platform);
+      covered.channels.add(target.channel);
+    }
   }
 
   for (const asset of release.assets) {

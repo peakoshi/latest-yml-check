@@ -111,6 +111,35 @@ test('unrelated YAML does not count as a requested platform feed', async () => {
   assert.match(stdout, /no update feed for Windows/);
 });
 
+test('a custom feed alone cannot satisfy a requested platform by default', async () => {
+  release({
+    'latest-mac-arm64.yml': feed([entry('app-arm64.zip', 'zip')]),
+    'app-arm64.zip': 'zip',
+  });
+  const { code, stdout } = await run(['--platform', 'win', '--json']);
+  const report = JSON.parse(stdout);
+  assert.equal(code, 2, stdout);
+  assert.equal(report.verdict, 'unchecked');
+  assert.ok(report.findings.some((item) => item.message.includes('no update feed for Windows')));
+  assert.equal((await run()).code, 0);
+});
+
+test('naming a custom channel makes its feed count for a requested platform', async () => {
+  release({ 'stable.yml': feed([entry('app.exe', 'exe')]), 'app.exe': 'exe' });
+  assert.equal((await run(['--platform', 'win'])).code, 2);
+  assert.equal((await run(['--platform', 'win', '--channel', 'stable'])).code, 0);
+});
+
+test('a default feed still counts alongside a custom feed', async () => {
+  release({
+    'latest.yml': feed([entry('app.exe', 'exe')]),
+    'app.exe': 'exe',
+    'latest-mac-arm64.yml': feed([entry('app-arm64.zip', 'zip')]),
+    'app-arm64.zip': 'zip',
+  });
+  assert.equal((await run(['--platform', 'win'])).code, 0);
+});
+
 test('repeated platform and channel options keep every request', async () => {
   release({ 'latest-mac.yml': feed([entry('app.zip', 'zip')]), 'app.zip': 'zip' });
   for (const args of [['--platform', 'win', '--platform', 'mac'], ['--channel=stable', '--channel=latest']]) {

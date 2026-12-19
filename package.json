@@ -1,6 +1,6 @@
 {
   "name": "@peakoshi/latest-yml-check",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Check that the latest*.yml update feeds of a GitHub release match its files, for Electron apps that use electron-updater.",
   "author": "Peakoshi",
