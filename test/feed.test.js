@@ -39,6 +39,16 @@ test('each Windows architecture gets its own exe, or the first one', () => {
   assert.deepEqual(picked('latest.yml', ['a.msi']), { x64: ['a.msi'], ia32: ['a.msi'], arm64: ['a.msi'] });
 });
 
+test('only the first installer carries package information', () => {
+  const packages = { arm64: { path: 'a-arm64.7z', sha512: HASH } };
+  assert.deepEqual(picked('latest.yml', ['a.exe', 'a-arm64.exe'], { packages }).arm64, ['a-arm64.exe']);
+});
+
+test('structured tags and sizes are rejected before scalar conversion', () => {
+  assert.throws(() => resolve(['a.exe'], { tag: ['v1'] }), /tag/);
+  assert.throws(() => resolveFeed({ version: '1.0.0', files: [{ url: 'a.exe', size: [4], sha512: HASH }] }, 'o/r', 'v1'), /size/);
+});
+
 test('a web installer also fetches its package', () => {
   const packages = { x64: { path: 'a x64.7z', sha512: HASH }, ia32: { path: 'a-ia32.7z', sha512: HASH } };
   assert.deepEqual(picked('latest.yml', ['a.exe'], { packages }), {

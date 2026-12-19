@@ -99,6 +99,51 @@ function run(args = [], env = {}) {
 }
 const downloads = () => seen.filter((item) => item.host === 'storage').length;
 
+test('unrelated YAML does not count as a requested platform feed', async () => {
+  release({
+    'builder-debug.yml': 'config: true',
+    'latest-mac.yml': feed([entry('app.zip', 'zip')]),
+    'app.zip': 'zip',
+  });
+  const { code, stdout } = await run(['--platform', 'win,mac', '--json']);
+  assert.equal(code, 2, stdout);
+  assert.equal(JSON.parse(stdout).verdict, 'unchecked');
+  assert.match(stdout, /no update feed for Windows/);
+});
+
+test('repeated platform and channel options keep every request', async () => {
+  release({ 'latest-mac.yml': feed([entry('app.zip', 'zip')]), 'app.zip': 'zip' });
+  for (const args of [['--platform', 'win', '--platform', 'mac'], ['--channel=stable', '--channel=latest']]) {
+    const result = await run(args);
+    assert.equal(result.code, 2, result.all);
+    assert.match(result.stdout, /no update feed for (Windows|channel stable)/);
+  }
+});
+
+test('repeated tags are rejected before looking up the release', async () => {
+  const result = await run(['--tag=v2', '--tag', 'v1', '--json']);
+  assert.equal(result.code, 2);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /--tag/);
+  assert.equal(seen.length, 0);
+});
+
+test('a stale feed version warns even when the download matches', async () => {
+  release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'app.exe': 'exe' }, { tag: 'v1.1.0' });
+  const result = await run(['--download', '--json']);
+  assert.equal(result.code, 0, result.all);
+  assert.equal(JSON.parse(result.stdout).verdict, 'warning');
+  assert.match(result.stdout, /version 1\.0\.0.*v1\.1\.0/);
+});
+
+test('version comparison ignores build metadata and custom release names', async () => {
+  for (const tag of ['v1.0.0+build.9', 'app/v2.0.0']) {
+    release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'app.exe': 'exe' }, { tag });
+    const result = await run(['--tag', tag, '--json']);
+    assert.equal(JSON.parse(result.stdout).verdict, 'ok', result.all);
+  }
+});
+
 test('a good release is ok, and says that hashes were not compared', async () => {
   release({ 'latest.yml': feed([entry('app.exe', 'exe')]), 'app.exe': 'exe' });
   const result = await run();

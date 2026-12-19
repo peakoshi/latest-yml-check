@@ -64,9 +64,9 @@ export async function main(argv, env) {
       args: argv,
       allowPositionals: true,
       options: {
-        tag: { type: 'string' },
-        platform: { type: 'string' },
-        channel: { type: 'string' },
+        tag: { type: 'string', multiple: true },
+        platform: { type: 'string', multiple: true },
+        channel: { type: 'string', multiple: true },
         download: { type: 'boolean' },
         json: { type: 'boolean' },
         version: { type: 'boolean' },
@@ -87,12 +87,17 @@ export async function main(argv, env) {
     return 0;
   }
   const [repo] = positionals;
-  if (positionals.length !== 1 || !/^[\w.-]+\/[\w.-]+$/.test(repo) || /(^|\/)\.{1,2}(\/|$)/.test(repo) || values.tag === '') {
+  if (values.tag && (values.tag.length !== 1 || !values.tag[0].trim())) {
+    process.stderr.write(`Give --tag once with a release tag.\n\n${USAGE}`);
+    return 2;
+  }
+  const tag = values.tag?.[0];
+  if (positionals.length !== 1 || !/^[\w.-]+\/[\w.-]+$/.test(repo) || /(^|\/)\.{1,2}(\/|$)/.test(repo)) {
     process.stderr.write(`Give one repository as owner/repo.\n\n${USAGE}`);
     return 2;
   }
 
-  const list = (value) => [...new Set(value.split(',').map((item) => item.trim()))];
+  const list = (values) => [...new Set(values.flatMap((value) => value.split(',')).map((item) => item.trim()))];
   const platforms = values.platform === undefined ? null : list(values.platform);
   const channels = values.channel === undefined ? [] : list(values.channel);
   if (platforms?.some((item) => !Object.hasOwn(PLATFORM, item)) || channels.includes('')) {
@@ -104,10 +109,10 @@ export async function main(argv, env) {
   try {
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
     const github = createGitHub({ apiUrl: env.GITHUB_API_URL || 'https://api.github.com', token, repo });
-    result = await checkRelease({ github, repo, tag: values.tag, download: values.download, platforms, channels });
+    result = await checkRelease({ github, repo, tag, download: values.download, platforms, channels });
   } catch (error) {
     const reason = error instanceof CheckError ? error.message : `internal error (${error.name})`;
-    result = { tag: values.tag ?? null, draft: false, feeds: [], findings: [{ level: 'unchecked', message: `${show(reason)}.` }] };
+    result = { tag: tag ?? null, draft: false, feeds: [], findings: [{ level: 'unchecked', message: `${show(reason)}.` }] };
   }
   const verdict = verdictOf(result.findings);
   const report = { schemaVersion: 1, repository: repo, ...result, verdict, exitCode: EXIT[verdict], appliesIf: APPLIES_IF };

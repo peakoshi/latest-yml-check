@@ -34,11 +34,13 @@ node bin/latest-yml-check.js owner/repo
 latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--channel <list>] [--download] [--json]
 ```
 
-- `--tag` picks a release. The default is the latest one.
+- `--tag` picks one release. The default is the latest one. You can repeat `--platform` and `--channel` to combine lists.
 - `--platform win,mac` only checks those systems. Use it if your app does not update itself everywhere, for example when the macOS build is unsigned. A system you name must have a feed.
 - `--channel stable` names a channel your app sets itself. By default only `latest`, `alpha`, `beta` and the channel of a prerelease tag can fail the check. Problems in other feeds are warnings, because no app reads them unless it sets that channel.
 - `--download` downloads and hashes every file an updater would fetch. Without it, a file is only downloaded when its size differs from the feed or the feed gives no size.
 - `--json` prints the result as JSON.
+
+If a release uses a version tag such as `v1.3.0` and the feed still says `1.2.0`, the tool warns even when every file matches. Installed apps use the feed version to decide whether to update. The comparison ignores build metadata and uses the tag named in the feed when it points to a different release.
 
 `GITHUB_TOKEN` or `GH_TOKEN` is used if set. It is only sent to the GitHub API, not to the storage host that serves the files. `GITHUB_API_URL` changes the API address for GitHub Enterprise.
 
@@ -47,12 +49,13 @@ latest-yml-check <owner/repo> [--tag <tag>] [--platform <list>] [--channel <list
 Run it after the files are uploaded:
 
 ```yaml
-- uses: actions/checkout@v6
+- uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
   with:
     repository: peakoshi/latest-yml-check
+    ref: v0.1.0
     path: latest-yml-check
     persist-credentials: false
-- uses: actions/setup-node@v6
+- uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
   with:
     node-version: 24
 - run: npm ci --ignore-scripts
@@ -72,7 +75,9 @@ To check a draft before you publish it, give the job `permissions: contents: wri
 | 1 | Broken: an updater would fail |
 | 2 | Could not check: no release, no feed, a feed in another format, network error, rate limit, or a file outside the release |
 
-Broken means a file an updater fetches is missing, its hash is missing or wrong, or the feed cannot be read. A macOS feed without a zip is a warning, because many apps do not update themselves on macOS. With `--platform mac` it is broken. A wrong size with the right hash is a warning. Correct it on macOS: the updater passes that size on when it installs the zip, and we have not tested what a Mac does with a wrong one.
+A missing installer, a mismatched hash, or an unreadable update feed can break an update. A web installer package with no hash gets a warning because the updater skips that check. A missing macOS zip also gets a warning unless you request `--platform mac`. Problems in a custom channel remain warnings until you request that channel.
+
+A wrong size with the right hash gets a warning. Correct it on macOS because the updater passes that size on when it installs the zip. We have not tested what a Mac does with a wrong one.
 
 A missing or different file that no updater fetches, such as a dmg, is a warning.
 

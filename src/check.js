@@ -1,4 +1,4 @@
-import { expectedHash, FeedError, parseFeed, parseFeedName, pickFiles, resolveFeed, tagChannel } from './feed.js';
+import { expectedHash, FeedError, parseFeed, parseFeedName, pickFiles, resolveFeed, tagChannel, versionMismatch } from './feed.js';
 import { CheckError } from './github.js';
 
 const MAX_FEED_BYTES = 1024 * 1024;
@@ -155,6 +155,9 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
       const info = parseFeed(text);
       if (info.files == null && info.path == null) throw new CheckError('it has no "files" or "path", so it is not an electron-updater feed');
       const resolved = resolveFeed(info, repo, release.tag);
+      if (versionMismatch(info.version, resolved.tag)) {
+        add('warning', `feed version ${show(info.version)} differs from tag ${show(resolved.tag)}. Installed apps use the feed version to decide whether to update.`);
+      }
       feed.filesFrom = resolved.tag;
       const assets = await assetsOf(resolved.tag);
       const picks = pickFiles(target, resolved);
@@ -190,6 +193,8 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
         add('unchecked', `could not check this feed: ${show(error.message)}.`);
       } else throw error;
     }
+    covered.platforms.add(target.platform);
+    covered.channels.add(target.channel);
   }
 
   for (const asset of release.assets) {
@@ -200,8 +205,6 @@ export async function checkRelease({ github, tag, repo, download = false, platfo
       continue;
     }
     await checkFeed(asset, target);
-    covered.platforms.add(target.platform);
-    covered.channels.add(target.channel);
   }
   const absent = [
     ...(platforms ?? []).filter((item) => !covered.platforms.has(item)).map((item) => PLATFORM[item]),

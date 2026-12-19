@@ -19,6 +19,11 @@ export function tagChannel(tag) {
   return SEMVER.exec(tag)?.[4]?.slice(1).split('.')[0] ?? null;
 }
 
+export function versionMismatch(version, tag) {
+  const comparable = (value) => value.trim().replace(/^v/i, '').split('+')[0];
+  return SEMVER.test(tag) && comparable(version) !== comparable(tag);
+}
+
 export function parseFeed(text) {
   let info;
   try {
@@ -33,6 +38,9 @@ export function parseFeed(text) {
 
 /** Where one listed path leads. `name` is null when it is not a file of release `tag`. */
 function resolveFile(entry, repo, tag) {
+  if (entry.size != null && !['number', 'string'].includes(typeof entry.size)) {
+    throw new FeedError('a listed file has an invalid "size"');
+  }
   const url = entry.url;
   const base = `/${repo}/releases/download/${tag}/`;
   const { pathname } = new URL(base + url.replace(/ /g, '-'), 'https://github.com');
@@ -55,7 +63,8 @@ export function resolveFeed(info, repo, releaseTag) {
     throw new FeedError('its "version" is missing or not a valid version such as 1.2.3');
   }
   // A "tag" key in the feed replaces the release tag, so files can live in another release.
-  const tag = Object.hasOwn(info, 'tag') ? String(info.tag) : releaseTag;
+  if (Object.hasOwn(info, 'tag') && typeof info.tag !== 'string') throw new FeedError('its "tag" is not a string');
+  const tag = info.tag ?? releaseTag;
   let list = info.files;
   if (!(list?.length > 0)) {
     if (info.path == null) throw new FeedError('it lists no files');
@@ -93,7 +102,9 @@ export function pickFiles({ platform, arch }, { files, packages }) {
   if (platform === 'win') {
     return ['x64', 'ia32', 'arm64'].map((cpu) => {
       const file = findFile(files, 'exe', null, cpu);
-      return { client: cpu, fetches: packages[cpu] ? [file, packages[cpu]] : [file], usable: hasExtension(file, 'exe') };
+      // electron-updater attaches packageInfo only to the first file.
+      const fetches = file === files[0] && packages[cpu] ? [file, packages[cpu]] : [file];
+      return { client: cpu, fetches, usable: hasExtension(file, 'exe') };
     });
   }
   if (platform === 'mac') {
@@ -115,7 +126,7 @@ export function pickFiles({ platform, arch }, { files, packages }) {
 /** How electron-updater compares the hash: exact text, sha512 first, hex or base64 by shape. */
 export function expectedHash({ sha512, sha2 }) {
   if (sha512 != null) {
-    const hex = sha512.length === 128 && !/[+Z=]/.test(sha512);
+    const hex = typeof sha512 === 'string' && sha512.length === 128 && !/[+Z=]/.test(sha512);
     const valid = typeof sha512 === 'string' && (hex ? /^[\da-f]{128}$/ : /^[A-Za-z\d+/]{86}==$/).test(sha512);
     return { algorithm: 'sha512', encoding: hex ? 'hex' : 'base64', value: sha512, valid };
   }
